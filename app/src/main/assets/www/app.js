@@ -1,7 +1,7 @@
 /* Recall Notes v3. A rebuild of the 2.0 study app without a framework.
  * Data: the same localStorage key ("recall-v2") and shape as 2.0, so existing units, notes, progress and backups
  * carry over. Card ids are made exactly as 2.0 made them, so review progress stays attached to the right cards.
- * Native bridge (Android): window.RecallNative.{postJson, setReminder, requestNotifications, saveFile}. */
+ * Native bridge (Android): window.RecallNative.{postJson, setReminder, requestNotifications, saveFile, setBars}; it calls window.__recallBack(). */
 'use strict';
 (function () {
   const KEY = 'recall-v2', DAY = 864e5;
@@ -71,7 +71,8 @@
   function remembered() { let r = 0, w = 0; for (let i = 0; i < 30; i++) { const x = S.results[dayKey(Date.now() - i * DAY)]; if (x) { r += x.r; w += x.w; } } return r + w ? Math.round((r / (r + w)) * 100) : null; }
   let toastT; function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2800); }
   const unitById = (id) => S.units.find((u) => u.id === id);
-  function unitStats(u) { const cs = cardsFor(u.id), now = Date.now(); let m = 0; for (const c of cs) { const p = S.progress[c.id]; if (p && p.interval >= 8) m++; } return { cards: cs.length, due: cs.filter((c) => isDue(c.id, now)).length, mastered: m, files: S.files.filter((f) => f.unitId === u.id).length }; }
+  function unitStats(u) { const cs = cardsFor(u.id), now = Date.now(); let m = 0; for (const c of cs) { const p = S.progress[c.id]; if (p && p.interval >= 8) m++; } return { cards: cs.length, due: cs.filter((c) => isDue(c.id, now)).length, mastered: m, tricky: tricky(cs).length, files: S.files.filter((f) => f.unitId === u.id).length }; }
+  const tricky = (cs) => cs.filter((c) => S.missed[c.id] > 0).sort((a, b) => S.missed[b.id] - S.missed[a.id]);
   function allDue() { const out = []; for (const u of S.units) for (const c of cardsFor(u.id)) if (isDue(c.id)) out.push(c); return out; }
   const ICON = { gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>', back: '<path d="M15 5l-7 7 7 7"/>' };
   const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
@@ -86,7 +87,12 @@
     $('#tabs').hidden = v === 'settings'; $('#gear').innerHTML = svg(v === 'settings' ? 'back' : 'gear'); $('#gear').setAttribute('aria-label', v === 'settings' ? 'Back' : 'Settings');
     $('#main').innerHTML = ({ today: vToday, units: vUnits, unit: () => vUnit(id), cards: vCards, ask: vAsk, settings: vSettings }[v] || vToday)();
     document.title = 'Recall Notes';
+    const cs = getComputedStyle(r), bars = cs.getPropertyValue('--paper').trim() + (cs.colorScheme === 'dark' ? ' d' : '');
+    if (bars !== lastBars && window.RecallNative && window.RecallNative.setBars) { lastBars = bars; window.RecallNative.setBars(bars.split(' ')[0], bars.endsWith(' d')); }
   }
+  let lastBars = '';
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render());
+  window.__recallBack = () => { if ($('#sheet').hidden) return false; closeSheet(); return true; };
   function heatmap() { let html = ''; const start = Date.now() - 83 * DAY; for (let w = 0; w < 12; w++) { html += '<div class="wk">'; for (let d = 0; d < 7; d++) { const n = S.reviewLog[dayKey(start + (w * 7 + d) * DAY)] || 0; html += `<i class="${n >= 30 ? 'l3' : n >= 10 ? 'l2' : n ? 'l1' : ''}" title="${n}"></i>`; } html += '</div>'; } return `<div class="heat" aria-label="Reviews over the last 12 weeks">${html}</div>`; }
   function vToday() {
     const due = allDue().length, st = streak(), rm = remembered(), ex = S.settings.examDate, days = ex ? Math.ceil((new Date(ex + 'T00:00:00') - new Date(dayKey() + 'T00:00:00')) / DAY) : null;
@@ -100,7 +106,7 @@
       <h2>Continue</h2><div class="list">${recent.map(unitRow).join('')}</div>
       <div class="card"><div class="between" style="margin-bottom:10px"><h3>Last 12 weeks</h3><span class="small muted">${Object.values(S.reviewLog).reduce((a, b) => a + b, 0)} reviews</span></div>${heatmap()}</div>`;
   }
-  function unitRow(u) { const s = unitStats(u); return `<a class="unit" href="#unit/${u.id}"><span class="tab" aria-hidden="true"></span><span class="tx"><b>${esc(u.name)}</b><small>${plural(s.cards, 'card')} · ${s.due} due · ${plural(s.files, 'note')}</small></span><span class="star${u.favorite ? ' on' : ''}" aria-label="${u.favorite ? 'Favourite' : ''}">${u.favorite ? '★' : ''}</span></a>`; }
+  function unitRow(u) { const s = unitStats(u); return `<a class="unit" href="#unit/${u.id}"><span class="tab" aria-hidden="true" style="--m:${s.cards ? Math.round((s.mastered / s.cards) * 100) : 0}%"></span><span class="tx"><b>${esc(u.name)}</b><small>${plural(s.cards, 'card')} · ${s.due} due · ${plural(s.files, 'note')}</small></span><span class="star${u.favorite ? ' on' : ''}" aria-label="${u.favorite ? 'Favourite' : ''}">${u.favorite ? '★' : ''}</span></a>`; }
   function vUnits() {
     let us = S.units.slice(); if (ui.filter === 'fav') us = us.filter((u) => u.favorite); if (ui.filter === 'recent') us.sort((a, b) => (b.lastStudied || 0) - (a.lastStudied || 0));
     return `<form class="row" data-f="newUnit"><input type="text" name="name" placeholder="New unit, e.g. Soil chemistry" aria-label="New unit name" style="flex:1" maxlength="60"><button class="btn solid">Create</button></form>
@@ -112,7 +118,7 @@
     return `<div class="between"><h1>${esc(u.name)}</h1><button type="button" class="iconbtn" data-a="fav" data-id="${id}" aria-label="${u.favorite ? 'Remove from favourites' : 'Add to favourites'}" style="font-size:1.3rem;color:${u.favorite ? '#E0A100' : 'var(--muted)'}">${u.favorite ? '★' : '☆'}</button></div>
       <div class="stats"><div><b>${s.cards}</b><span>cards</span></div><div><b>${s.due}</b><span>due now</span></div><div><b>${S.quizBest[id] != null ? S.quizBest[id] + '%' : '—'}</b><span>best quiz</span></div></div>
       <div class="card"><div class="between small"><span>Mastered</span><span>${s.mastered} of ${s.cards}</span></div><div class="bar" style="margin-top:6px"><i style="width:${s.cards ? (s.mastered / s.cards) * 100 : 0}%"></i></div></div>
-      <div class="row"><button type="button" class="btn solid" data-a="review" data-id="${id}" ${s.cards ? '' : 'disabled'}>Review ${s.due ? s.due + ' due' : 'all'}</button><button type="button" class="btn" data-a="quiz" data-id="${id}" ${s.cards >= 4 ? '' : 'disabled'}>Quiz</button><a class="btn" href="#ask" data-a="askIn" data-id="${id}">Ask</a></div>
+      <div class="row"><button type="button" class="btn solid" data-a="review" data-id="${id}" ${s.cards ? '' : 'disabled'}>Review ${s.due ? s.due + ' due' : 'all'}</button><button type="button" class="btn" data-a="quiz" data-id="${id}" ${s.cards >= 4 ? '' : 'disabled'}>Quiz</button><a class="btn" href="#ask" data-a="askIn" data-id="${id}">Ask</a>${s.tricky ? `<button type="button" class="btn" data-a="tricky" data-id="${id}">Tricky ${s.tricky}</button>` : ''}</div>
       <div class="card"><div class="between" style="margin-bottom:6px"><h3>Notes</h3><span class="row"><button type="button" class="btn small" data-a="paste" data-id="${id}">Write</button><label class="btn small solid">Import<input type="file" class="sr" multiple accept=".txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.pdf" data-import="${id}"></label></span></div>
       ${fs.map((f) => `<div class="file"><span><b>${esc(f.name)}</b><small>${(f.kind || 'text').toUpperCase()} · ${Math.round(f.text.length / 5)} words</small></span><button type="button" class="btn small" data-a="viewFile" data-id="${f.id}">Read</button><button type="button" class="btn small danger" data-a="delFile" data-id="${f.id}" aria-label="Delete ${esc(f.name)}">×</button></div>`).join('') || '<p class="muted small">Import TXT, Markdown, PDF, CSV, JSON or HTML, or write a note. Lines like "Term: meaning" or "X is Y" become flashcards.</p>'}</div>
       <div class="row"><button type="button" class="btn small" data-a="rename" data-id="${id}">Rename</button><button type="button" class="btn small danger" data-a="delUnit" data-id="${id}">Delete unit</button></div>`;
@@ -123,20 +129,21 @@
     if (qz) return vQuiz();
     if (!ses) { const due = allDue().length; return `<h1>Study <span class="hl">flashcards</span></h1><p class="muted">Pick a unit, or review everything that is due.</p>
       <button type="button" class="go" data-a="reviewAll" ${due ? '' : 'disabled'}>Review all due <small>${due}</small></button>
+      ${(() => { const n = tricky(S.units.flatMap((u) => cardsFor(u.id))).length; return n ? `<button type="button" class="btn" data-a="trickyAll">Practise tricky cards <small class="muted">${n}</small></button>` : ''; })()}
       <div class="list">${S.units.map((u) => { const s = unitStats(u); return `<button type="button" class="unit" data-a="review" data-id="${u.id}"><span class="tab"></span><span class="tx"><b>${esc(u.name)}</b><small>${s.due} due of ${s.cards}</small></span></button>`; }).join('') || '<div class="empty"><p class="muted">Create a unit and add notes first.</p><p style="margin-top:10px"><a class="btn solid" href="#units">Go to Units</a></p></div>'}</div>`; }
     const c = ses.cards[ses.i];
-    if (!c) return `<div class="empty"><h3>Session done</h3><p class="muted">${ses.right} remembered, ${ses.wrong} to see again soon.</p><p style="margin-top:12px" class="row" ><button type="button" class="btn solid" data-a="endSession">Back</button></p></div>`;
+    if (!c) return `<div class="empty"><h3>Session done</h3><p class="muted">${ses.right} remembered, ${ses.wrong} to see again soon.</p><p style="margin-top:12px;justify-content:center" class="row"><button type="button" class="btn solid" data-a="endSession">Back</button>${ui.undo ? '<button type="button" class="btn small" data-a="undo">Undo last grade</button>' : ''}</p></div>`;
     const p = S.progress[c.id], pv = ['again', 'hard', 'good', 'easy'].map((g) => [g, ivLabel(schedule(p, g))]);
     return `<div class="between"><span class="muted small">Card ${ses.i + 1} of ${ses.cards.length}</span>${focusBtn()}</div>
       <div class="stage"><div class="flip${ses.flipped ? ' back' : ''}" data-a="flip" role="button" tabindex="0" aria-label="${ses.flipped ? 'Answer shown' : 'Show answer'}">
         <div class="face"><span class="lab">${esc((unitById(c.unitId) || {}).name || '')} · ${c.kind === 'def' ? 'define' : 'fill the gap'}</span><p class="q">${esc(c.front)}</p><span class="src">${esc(c.source)}</span></div>
         <div class="face b"><span class="lab">Answer · tap to flip back</span><p class="q">${esc(c.back)}</p><span class="src">${esc(c.source)}</span></div></div></div>
       ${ses.flipped ? `<div class="grades">${pv.map(([g, l]) => `<button type="button" class="g-${g}" data-a="grade" data-g="${g}">${g[0].toUpperCase() + g.slice(1)}<small>${l}</small></button>`).join('')}</div>` : `<button type="button" class="go" data-a="flip">Show answer</button>`}
-      <button type="button" class="btn small" data-a="endSession">End session</button>`;
+      <div class="row"><button type="button" class="btn small" data-a="endSession">End session</button>${ui.undo ? '<button type="button" class="btn small" data-a="undo">Undo last grade</button>' : ''}</div>`;
   }
   function vQuiz() {
     const qz = ui.quiz, c = qz.cards[qz.i];
-    if (!c) { const pct = Math.round((qz.right / qz.cards.length) * 100); return `<div class="empty"><h3>Quiz score <span class="hl">${pct}%</span></h3><p class="muted">${qz.right} of ${qz.cards.length} right.${S.quizBest[qz.unit] === pct ? ' New best.' : ''}</p><p style="margin-top:12px" class="row"><button type="button" class="btn solid" data-a="quiz" data-id="${qz.unit}">Try again</button><button type="button" class="btn" data-a="endQuiz">Done</button></p></div>`; }
+    if (!c) { const pct = Math.round((qz.right / qz.cards.length) * 100); return `<div class="empty"><h3>Quiz score <span class="hl">${pct}%</span></h3><p class="muted">${qz.right} of ${qz.cards.length} right.${pct > qz.prevBest ? ' New best.' : ''}</p><p style="margin-top:12px" class="row"><button type="button" class="btn solid" data-a="quiz" data-id="${qz.unit}">Try again</button><button type="button" class="btn" data-a="endQuiz">Done</button></p></div>`; }
     return `<div class="between"><span class="muted small">Question ${qz.i + 1} of ${qz.cards.length} · ${qz.right} right</span>${focusBtn()}</div>
       <div class="card"><p style="font:500 1.125rem/1.4 var(--serif)">${esc(c.front)}</p>${S.settings.showHints ? `<p class="small muted" style="margin-top:6px">Hint: from ${esc(c.source)}</p>` : ''}</div>
       <div class="opts">${qz.opts.map((o, k) => `<button type="button" data-a="pick" data-k="${k}" class="${qz.picked != null ? (o === c.back ? 'right' : k === qz.picked ? 'wrong' : '') : ''}" ${qz.picked != null ? 'disabled' : ''}>${esc(o)}</button>`).join('')}</div>
@@ -152,26 +159,26 @@
       ${!a.q && saved.length ? `<h2>Saved answers</h2>${saved.map((s) => `<div class="card"><b>${esc(s.question)}</b><small class="muted" style="display:block">AI-generated answer</small><p class="answer small" style="margin-top:4px">${esc(s.answer)}</p><p class="row" style="margin-top:8px"><button type="button" class="btn small danger" data-a="delSaved" data-id="${s.id}">Remove</button></p></div>`).join('')}` : ''}
       ${S.settings.aiEngine === 'off' ? '<p class="small muted">Searching on this phone. Add an AI service in Settings for written answers.</p>' : ''}`;
   }
-  function markTerms(t, hit) { let h = esc(t); for (const w of hit) h = h.replace(new RegExp(`\\b(${w}\\w*)`, 'gi'), '<mark>$1</mark>'); return h; }
+  function markTerms(t, hit) { const h = esc(t); return hit.length ? h.replace(new RegExp(`(?<![&#\\w])((?:${hit.join('|')})\\w*)`, 'gi'), '<mark>$1</mark>') : h; }
   function vSettings() {
-    const s = S.settings, sel = (k, opts) => `<select data-set="${k}" aria-label="${k}">${opts.map(([v, l]) => `<option value="${v}"${String(s[k]) === String(v) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
-    const num = (k, min, max) => `<input type="number" data-set="${k}" value="${s[k]}" min="${min}" max="${max}" inputmode="numeric" aria-label="${k}">`;
+    const s = S.settings, sel = (k, opts, l) => `<select data-set="${k}" aria-label="${l}">${opts.map(([v, l]) => `<option value="${v}"${String(s[k]) === String(v) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    const num = (k, min, max, l) => `<input type="number" data-set="${k}" value="${s[k]}" min="${min}" max="${max}" inputmode="numeric" aria-label="${l}">`;
     const t = `${String(s.reminderHour).padStart(2, '0')}:${String(s.reminderMinute).padStart(2, '0')}`;
     return `<h1>Settings</h1>
-      <div class="sgroup"><h2>Study</h2><div class="slist"><div class="srow"><span>Cards per session (0 = all due)</span>${num('dailyGoal', 0, 500)}</div><div class="srow"><span>Quiz length</span>${num('quizLength', 4, 50)}</div><div class="srow"><label for="sh">Show hints</label><input id="sh" type="checkbox" data-set="showHints" ${s.showHints ? 'checked' : ''}></div><div class="srow"><span>Exam date</span><input type="date" data-set="examDate" value="${esc(s.examDate)}"></div><div class="srow"><span>Focus / break minutes</span><span class="row" style="flex-wrap:nowrap">${num('focusMin', 5, 90)}${num('breakMin', 1, 30)}</span></div><div class="srow"><span>Open on</span>${sel('startView', [['Home', 'Today'], ['Units', 'Units'], ['Cards', 'Cards'], ['Ask', 'Ask']])}</div></div></div>
-      <div class="sgroup"><h2>Reminders</h2><div class="slist"><div class="srow"><label for="rem">Daily reminder</label><input id="rem" type="checkbox" data-set="reminderOn" ${s.reminderOn ? 'checked' : ''}></div><div class="srow"><span>Time</span><input type="time" data-set="reminderTime" value="${t}"></div></div></div>
-      <div class="sgroup"><h2>Ask your notes</h2><div class="slist"><div class="srow"><span>Results to show</span>${num('resultCount', 1, 10)}</div><div class="srow"><span>Passage length (words)</span>${num('passageWords', 40, 400)}</div><div class="srow"><span>Written answers</span>${sel('aiEngine', [['off', 'Off: search only'], ['api', 'AI service (online)']])}</div>
-        ${s.aiEngine === 'api' ? `<div class="srow"><span>Endpoint</span><input type="url" data-set="aiEndpoint" value="${esc(s.aiEndpoint)}"></div><div class="srow"><span>API key</span><input type="password" data-set="aiKey" value="${esc(s.aiKey)}" autocomplete="off"></div><div class="srow"><span>Model</span><input type="text" data-set="aiModel" value="${esc(s.aiModel)}"></div>` : ''}</div>
+      <div class="sgroup"><h2>Study</h2><div class="slist"><div class="srow"><span>Cards per session (0 = all due)</span>${num('dailyGoal', 0, 500, 'Cards per session')}</div><div class="srow"><span>Quiz length</span>${num('quizLength', 4, 50, 'Quiz length')}</div><div class="srow"><label for="sh">Show hints</label><input id="sh" type="checkbox" data-set="showHints" ${s.showHints ? 'checked' : ''}></div><div class="srow"><span>Exam date</span><input type="date" aria-label="Exam date" data-set="examDate" value="${esc(s.examDate)}"></div><div class="srow"><span>Focus / break minutes</span><span class="row" style="flex-wrap:nowrap">${num('focusMin', 5, 90, 'Focus minutes')}${num('breakMin', 1, 30, 'Break minutes')}</span></div><div class="srow"><span>Open on</span>${sel('startView', [['Home', 'Today'], ['Units', 'Units'], ['Cards', 'Cards'], ['Ask', 'Ask']], 'Open on')}</div></div></div>
+      <div class="sgroup"><h2>Reminders</h2><div class="slist"><div class="srow"><label for="rem">Daily reminder</label><input id="rem" type="checkbox" data-set="reminderOn" ${s.reminderOn ? 'checked' : ''}></div><div class="srow"><span>Time</span><input type="time" aria-label="Reminder time" data-set="reminderTime" value="${t}"></div></div></div>
+      <div class="sgroup"><h2>Ask your notes</h2><div class="slist"><div class="srow"><span>Results to show</span>${num('resultCount', 1, 10, 'Results to show')}</div><div class="srow"><span>Passage length (words)</span>${num('passageWords', 40, 400, 'Passage length in words')}</div><div class="srow"><span>Written answers</span>${sel('aiEngine', [['off', 'Off: search only'], ['api', 'AI service (online)']], 'Written answers')}</div>
+        ${s.aiEngine === 'api' ? `<div class="srow"><span>Endpoint</span><input type="url" aria-label="Endpoint" data-set="aiEndpoint" value="${esc(s.aiEndpoint)}"></div><div class="srow"><span>API key</span><input type="password" aria-label="API key" data-set="aiKey" value="${esc(s.aiKey)}" autocomplete="off"></div><div class="srow"><span>Model</span><input type="text" aria-label="Model" data-set="aiModel" value="${esc(s.aiModel)}"></div>` : ''}</div>
         ${s.aiEngine === 'api' ? '<p class="small muted">Only the question and the matching passages are sent to this service, over https. The key stays on this phone.</p>' : ''}</div>
-      <div class="sgroup"><h2>Look</h2><div class="slist"><div class="srow"><span>Theme</span>${sel('theme', [['system', 'Follow phone'], ['light', 'Light'], ['dark', 'Dark']])}</div><div class="srow"><span>Text size</span>${sel('textSize', [['small', 'Small'], ['medium', 'Standard'], ['large', 'Large']])}</div></div></div>
+      <div class="sgroup"><h2>Look</h2><div class="slist"><div class="srow"><span>Theme</span>${sel('theme', [['system', 'Follow phone'], ['light', 'Light'], ['dark', 'Dark']], 'Theme')}</div><div class="srow"><span>Text size</span>${sel('textSize', [['small', 'Small'], ['medium', 'Standard'], ['large', 'Large']], 'Text size')}</div></div></div>
       <div class="sgroup"><h2>Data</h2><div class="slist"><div class="srow"><span>Back up now</span><button type="button" class="btn small solid" data-a="backup">Save</button></div><div class="srow"><span>Restore from file</span><label class="btn small">Choose<input type="file" class="sr" accept=".json,application/json" data-restore></label></div><div class="srow"><span>Erase everything</span><button type="button" class="btn small danger" data-a="wipe">Erase</button></div><div class="srow"><span>Privacy</span><button type="button" class="btn small" data-a="privacy">Read</button></div></div>
         <p class="small muted">Everything stays on this phone. Backups include units, notes, progress and settings, but not your AI key.</p></div>`;
   }
 
   // ---------- sessions ----------
-  function startReview(cards) { if (!cards.length) return toast('Nothing to review.'); const n = S.settings.dailyGoal > 0 ? S.settings.dailyGoal : cards.length; ui.session = { cards: cards.slice(0, n), i: 0, flipped: false, right: 0, wrong: 0 }; ui.quiz = null; location.hash = 'cards'; render(); }
+  function startReview(cards) { if (!cards.length) return toast('Nothing to review.'); const n = S.settings.dailyGoal > 0 ? S.settings.dailyGoal : cards.length; ui.session = { cards: cards.slice(0, n), i: 0, flipped: false, right: 0, wrong: 0 }; ui.undo = null; ui.quiz = null; location.hash = 'cards'; render(); }
   function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-  function startQuiz(id) { const cs = cardsFor(id); if (cs.length < 4) return toast('A quiz needs at least 4 cards.'); const pick = shuffle(cs.slice()).slice(0, S.settings.quizLength); ui.quiz = { unit: id, cards: pick, all: cs, i: 0, right: 0, picked: null, opts: optsFor(pick[0], cs) }; ui.session = null; location.hash = 'cards'; render(); }
+  function startQuiz(id) { const cs = cardsFor(id); if (cs.length < 4) return toast('A quiz needs at least 4 cards.'); const pick = shuffle(cs.slice()).slice(0, S.settings.quizLength); ui.quiz = { unit: id, prevBest: S.quizBest[id] ?? -1, cards: pick, all: cs, i: 0, right: 0, picked: null, opts: optsFor(pick[0], cs) }; ui.session = null; location.hash = 'cards'; render(); }
   function optsFor(c, all) { const others = shuffle(all.filter((x) => x.back !== c.back && x.kind === c.kind).map((x) => x.back)); const pool = [...new Set(others)].slice(0, 3); if (pool.length < 3) pool.push(...shuffle(all.filter((x) => x.back !== c.back).map((x) => x.back)).filter((x) => !pool.includes(x)).slice(0, 3 - pool.length)); return shuffle([c.back, ...pool]); }
   function touchUnit(id) { const u = unitById(id); if (u) u.lastStudied = Date.now(); }
 
@@ -212,11 +219,18 @@
   // ---------- events ----------
   const A = {
     reviewAll() { startReview(allDue()); },
+    trickyAll() { startReview(tricky(S.units.flatMap((u) => cardsFor(u.id)))); },
+    tricky(d) { touchUnit(d.id); save(); startReview(tricky(cardsFor(d.id))); },
     review(d) { const cs = cardsFor(d.id), due = cs.filter((c) => isDue(c.id)); touchUnit(d.id); save(); startReview(due.length ? due : cs); },
     quiz(d) { touchUnit(d.id); save(); startQuiz(d.id); },
     flip() { if (ui.session) { ui.session.flipped = !ui.session.flipped; render(); } },
-    grade(d) { const ses = ui.session, c = ses.cards[ses.i]; S.progress[c.id] = schedule(S.progress[c.id], d.g); const right = d.g !== 'again'; markStudy(right); right ? ses.right++ : (ses.wrong++, (S.missed[c.id] = (S.missed[c.id] || 0) + 1), ses.cards.push(c)); ses.i++; ses.flipped = false; save(); render(); },
-    endSession() { ui.session = null; render(); },
+    grade(d) { const ses = ui.session, c = ses.cards[ses.i]; ui.undo = { prev: S.progress[c.id], missed: S.missed[c.id], i: ses.i, right: ses.right, wrong: ses.wrong, len: ses.cards.length, k: dayKey(), ok: d.g !== 'again' }; S.progress[c.id] = schedule(S.progress[c.id], d.g); const right = d.g !== 'again'; markStudy(right); if ((d.g === 'good' || d.g === 'easy') && S.missed[c.id] > 0 && !--S.missed[c.id]) delete S.missed[c.id]; right ? ses.right++ : (ses.wrong++, (S.missed[c.id] = (S.missed[c.id] || 0) + 1), ses.cards.push(c)); ses.i++; ses.flipped = false; save(); render(); },
+    endSession() { ui.session = null; ui.undo = null; render(); },
+    undo() { const u = ui.undo, ses = ui.session; if (!u || !ses) return; const c = ses.cards[u.i];
+      if (u.prev) S.progress[c.id] = u.prev; else delete S.progress[c.id];
+      if (u.missed) S.missed[c.id] = u.missed; else delete S.missed[c.id];
+      if (S.reviewLog[u.k] > 0) S.reviewLog[u.k]--; const r = S.results[u.k]; if (r) { if (u.ok) r.r = Math.max(0, r.r - 1); else r.w = Math.max(0, r.w - 1); }
+      Object.assign(ses, { i: u.i, right: u.right, wrong: u.wrong, flipped: true }); ses.cards.length = u.len; ui.undo = null; save(); render(); toast('Grade undone'); },
     pick(d) { const qz = ui.quiz, c = qz.cards[qz.i]; qz.picked = Number(d.k); const right = qz.opts[qz.picked] === c.back; if (right) qz.right++; else S.missed[c.id] = (S.missed[c.id] || 0) + 1; markStudy(right); save(); render(); },
     nextQ() { const qz = ui.quiz; qz.i++; qz.picked = null; if (qz.cards[qz.i]) qz.opts = optsFor(qz.cards[qz.i], qz.all); else { const pct = Math.round((qz.right / qz.cards.length) * 100); S.quizBest[qz.unit] = Math.max(pct, S.quizBest[qz.unit] || 0); save(); } render(); },
     endQuiz() { ui.quiz = null; render(); },
@@ -224,7 +238,8 @@
     fav(d) { const u = unitById(d.id); u.favorite = !u.favorite; save(); render(); },
     askIn(d) { ui.ask.unit = d.id; },
     paste(d) { sheet(`<h2>Write a note</h2><form data-f="note" data-id="${d.id}"><div class="field"><label for="nt">Title</label><input id="nt" type="text" name="title" maxlength="60" placeholder="e.g. Lecture 3"></div><div class="field"><label for="nb">Note</label><textarea id="nb" name="body" rows="8" placeholder="Mitosis: division of one cell into two identical cells."></textarea></div><div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-a="close">Cancel</button><button class="btn solid">Save note</button></div></form>`); },
-    viewFile(d) { const f = S.files.find((x) => x.id === d.id); sheet(`<h2>${esc(f.name)}</h2><p class="answer" style="max-height:60dvh;overflow:auto">${esc(f.text.slice(0, 20000))}</p><div class="row" style="justify-content:flex-end;margin-top:12px"><button type="button" class="btn solid" data-a="close">Close</button></div>`); },
+    viewFile(d) { const f = S.files.find((x) => x.id === d.id); sheet(`<h2>${esc(f.name)}</h2><p class="answer" style="max-height:60dvh;overflow:auto">${esc(f.text.slice(0, 20000))}</p><div class="row" style="justify-content:flex-end;margin-top:12px"><button type="button" class="btn" data-a="editFile" data-id="${f.id}">Edit</button><button type="button" class="btn solid" data-a="close">Close</button></div>`); },
+    editFile(d) { const f = S.files.find((x) => x.id === d.id); if (!f) return; sheet(`<h2>Edit note</h2><form data-f="editNote" data-id="${f.id}"><div class="field"><label for="et">Title</label><input id="et" type="text" name="title" maxlength="80" value="${esc(f.name)}"></div><div class="field"><label for="eb">Note</label><textarea id="eb" name="body" rows="12">${esc(f.text)}</textarea></div><p class="small muted" style="margin-bottom:12px">Lines you leave as they are keep their review progress.</p><div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-a="close">Cancel</button><button class="btn solid">Save changes</button></div></form>`); },
     delFile(d) { if (!confirm('Delete this note? Cards made from it go too.')) return; S.files = S.files.filter((f) => f.id !== d.id); save(); render(); },
     rename(d) { const u = unitById(d.id); const n = prompt('Rename unit', u.name); if (n && n.trim()) { u.name = n.trim().slice(0, 60); save(); render(); } },
     delUnit(d) { if (!confirm('Delete this unit, its notes and saved answers?')) return; S.units = S.units.filter((u) => u.id !== d.id); S.files = S.files.filter((f) => f.unitId !== d.id); S.saved = S.saved.filter((x) => x.unitId !== d.id); save(); location.hash = 'units'; },
@@ -245,6 +260,7 @@
     e.preventDefault(); const f = e.target, fd = new FormData(f);
     if (f.dataset.f === 'newUnit') { const n = String(fd.get('name') || '').trim(); if (!n) return toast('Give the unit a name first'); const u = { id: uid(), name: n.slice(0, 60), favorite: false, createdAt: Date.now() }; S.units = [u, ...S.units]; save(); location.hash = 'unit/' + u.id; toast(`Created “${n}”`); }
     if (f.dataset.f === 'note') { const body = String(fd.get('body') || '').trim(); if (!body) return toast('Write something first'); S.files = [{ id: uid(), unitId: f.dataset.id, name: String(fd.get('title') || '').trim() || 'Note ' + dayKey(), kind: 'note', text: body, addedAt: Date.now() }, ...S.files]; save(); closeSheet(); render(); toast('Note saved'); }
+    if (f.dataset.f === 'editNote') { const n = S.files.find((x) => x.id === f.dataset.id), body = String(fd.get('body') || '').trim(); if (!n) return closeSheet(); if (!body) return toast('A note cannot be empty. Delete it instead.'); n.text = body; n.name = String(fd.get('title') || '').trim() || n.name; n.editedAt = Date.now(); save(); closeSheet(); render(); toast('Note updated'); }
     if (f.dataset.f === 'ask') { const a = ui.ask; a.q = String(fd.get('q') || '').trim(); a.unit = String(fd.get('unit') || ''); a.ai = null; a.res = a.q ? search(passages(a.unit || null, S.settings.passageWords), a.q, S.settings.resultCount) : [];
       if (a.q && a.res.length && S.settings.aiEngine === 'api') { a.busy = true; render(); try { a.ai = { ok: true, text: await aiAnswer(a.q, a.res) }; } catch (err) { a.ai = { ok: false, text: err.message || 'The AI could not answer' }; } a.busy = false; }
       render(); }

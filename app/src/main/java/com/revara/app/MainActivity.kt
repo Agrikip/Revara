@@ -6,7 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -14,9 +16,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.graphics.toColorInt
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updateLayoutParams
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.File
@@ -29,6 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var rendererGone = false
 
     private val pickFiles =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -52,7 +61,6 @@ class MainActivity : AppCompatActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -67,6 +75,16 @@ class MainActivity : AppCompatActivity() {
                 // Only the bundled app may load inside the WebView.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     request.url.host != "appassets.androidplatform.net"
+
+                // The system can kill the WebView's renderer (low memory). Rebuild the page instead of crashing;
+                // the notes are in localStorage, so nothing is lost.
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    rendererGone = true
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                    recreate()
+                    return true
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
@@ -82,26 +100,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
         setContentView(webView)
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-        } else {
+        // Android 15+ draws apps edge to edge and ignores adjustResize: keep the page clear of the bars and keyboard.
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
+            v.updateLayoutParams<ViewGroup.MarginLayoutParams> { setMargins(bars.left, bars.top, bars.right, bars.bottom) }
+            WindowInsetsCompat.CONSUMED
+        }
+        // Back first closes an open sheet in the page, then walks page history, then leaves the app.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript("window.__recallBack ? window.__recallBack() : false") { handled ->
+                    if (handled == "true") return@evaluateJavascript
+                    if (webView.canGoBack()) webView.goBack() else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-        }
+        if (!rendererGone) webView.saveState(outState)
     }
 
     fun askNotificationPermission() {
@@ -116,6 +141,18 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
             activity.runOnUiThread { Reminders.schedule(activity, enabled, hour, minute) }
+        }
+
+        /** Colours the strips behind the status and navigation bars to match the page's theme. */
+        @JavascriptInterface
+        fun setBars(color: String, dark: Boolean) {
+            activity.runOnUiThread {
+                runCatching { activity.window.decorView.setBackgroundColor(color.toColorInt()) }
+                WindowInsetsControllerCompat(activity.window, activity.window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
         }
 
         @JavascriptInterface
